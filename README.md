@@ -2,7 +2,7 @@
 
 Small-scale study of **training-free CSLS** vs **cosine** scoring on frozen **CLIP-FT** embeddings for text–image entity matching on **WD-H** (WikiDiverse humans), following Lima & Ribeiro (ICEIS 2026) CLIP-FT where specified.
 
-**Repo:** [wz-cutting-edge/CSLS-on-CrossEM](https://github.com/wz-cutting-edge/CSLS-on-CrossEM)
+**Repo:** [wz-cutting-edge/CSLS-on-CrossEM](https://github.com/wz-cutting-edge/CSLS-on-CrossEM) · License: Apache-2.0
 
 ## Main finding (Stage 2, confirmatory)
 
