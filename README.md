@@ -1,0 +1,89 @@
+# CSLS on Cross-Modal Entity Matching (WD-H)
+
+Small-scale study of **training-free CSLS** vs **cosine** scoring on frozen **CLIP-FT** embeddings for text–image entity matching on **WD-H** (WikiDiverse humans), following Lima & Ribeiro (ICEIS 2026) CLIP-FT where specified.
+
+**Repo:** [wz-cutting-edge/CSLS-on-CrossEM](https://github.com/wz-cutting-edge/CSLS-on-CrossEM)
+
+## Main finding (Stage 2, confirmatory)
+
+On full WD-H with paper-aligned CLIP-FT (true batch 128, two seeds):
+
+| Metric | Result |
+|--------|--------|
+| Cosine F1 | **0.964 ± 0.001** |
+| Mean CSLS − cosine ΔF1 | **≈ −0.001** (no gain; best-run bootstrap CIs include 0) |
+
+CSLS gains seen in **pilot** Stages 0/1 were on smaller subsets / older training configs and should not be pooled with Stage 2. Full tables: [`results/`](results/).
+
+## Method (short)
+
+- **CLIP-FT:** OpenAI ViT-B/32, L2 embeds, `sigmoid(cos / τ)`, BCE + in-batch CLIP (positives only) with Kendall uncertainty weighting, freeze 5 epochs then backbone lr `1e-6`, AdamW, warmup 10%, true batch 128 + fp16.
+- **CSLS:** `2·cos − r_img − r_txt` with a train-split reference bank; tune `k` and threshold on val.
+- **Primary metric:** mean ΔF1 over bank×seed×k searches (not only the best CSLS config).
+- **Hub FP:** under entity-level splits, test IDs are never in the train bank; hub FPs use nearest-bank-neighbor attraction to top-decile hubs.
+
+Paper-unspecified choices (τ init/clamp, freeze-phase τ lr, early-stop after unfreeze, text template, etc.) are recorded in `configs/stage2.yaml` and Stage 2 summaries.
+
+## Setup
+
+```bash
+git clone https://github.com/wz-cutting-edge/CSLS-on-CrossEM.git
+cd CSLS-on-CrossEM
+python -m venv .venv
+# Windows: .\.venv\Scripts\activate
+pip install -r requirements.txt
+pip install torch torchvision --index-url https://download.pytorch.org/whl/cu124
+```
+
+### Data (not in git)
+
+1. Obtain MIMIC WikiDiverse (`WikiDiverse.tar`) from [pengfei-luo/MIMIC](https://github.com/pengfei-luo/MIMIC).
+2. Extract and place `kb_entity.json` under `data/raw/wikidiverse_mimic/WikiDiverse/`.
+3. Extract KB images into `data/images/wdh_kb/` (~19k human images used).
+4. You may delete the `.tar` / `kb_image.zip` afterward to save disk.
+
+```bash
+mkdir -p data/raw/wikidiverse_mimic data/images/wdh_kb
+tar -xf data/WikiDiverse.tar -C data/raw/wikidiverse_mimic
+# unzip kb images into data/images/wdh_kb
+```
+
+## Run
+
+```bash
+python scripts/run_stage.py --stage 0   # pilot smoke
+python scripts/run_stage.py --stage 1   # pilot medium
+python scripts/run_stage.py --stage 2   # full WD-H (Table 1 pair counts)
+```
+
+Useful flags: `--skip-data`, `--skip-train`, `--seed 43`.
+
+Outputs land in `outputs/stageN/` (gitignored). Lightweight copies of summaries are under `results/`.
+
+## Layout
+
+```
+configs/stage{0,1,2}.yaml
+scripts/run_stage.py          # orchestrator
+scripts/build_wdh_pairs.py
+scripts/train_clip_ft.py
+scripts/cache_embeddings.py
+scripts/evaluate_scoring.py
+scripts/analyze_hubness.py
+src/{data,models,scoring,eval,utils}/
+results/                      # committed summary snapshots
+```
+
+## Stages
+
+| Stage | Entities (train/dev/test) | Role |
+|-------|---------------------------|------|
+| 0 | 500 / 200 / 200 | Pilot smoke |
+| 1 | 3000 / 1000 / 1000 | Pilot |
+| 2 | 9746 / 3248 / 3250 → 32,488 pairs | Confirmatory (paper Table 1) |
+
+## Limitations
+
+- Single GPU setup (RTX 3070 8GB); not an exact bit-for-bit Lima & Ribeiro reproduction.
+- Negatives are cyclic within-split (easy); hubness may matter more with hard negatives.
+- Stage 0/1 historical runs used older configs; re-run them with current YAMLs for fair pilots.

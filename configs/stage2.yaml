@@ -1,0 +1,74 @@
+# Full WD-H (paper Table 1): 32,488 pairs = 19,492 / 6,496 / 6,500
+# CLIP-FT training aligned to Lima & Ribeiro (2026) where specified.
+stage: 2
+seed: 42
+dataset:
+  name: WD-H
+  kb_entity_path: data/raw/wikidiverse_mimic/WikiDiverse/kb_entity.json
+  image_dir: data/images/wdh_kb
+  processed_dir: data/processed/wdh
+  human_only: true
+  # Entity counts so 1:1 pairs match Table 1 (2 * entities per split)
+  n_entities:
+    train: 9746
+    dev: 3248
+    test: 3250
+  full_split_ratios: [0.6, 0.2, 0.2]
+  paper_pair_targets:
+    train: 19492
+    dev: 6496
+    test: 6500
+    total: 32488
+model:
+  name: openai/clip-vit-base-patch32
+  max_text_length: 77
+  tau_init: 0.2
+  tau_min: 0.01
+  tau_max: 1.0
+train:
+  epochs: 40
+  # True in-batch size for contrastive loss (not accumulation).
+  batch_size: 128
+  micro_batch_size: 128
+  effective_batch_size: 128
+  try_batch_sizes: [128, 96, 64]
+  use_grad_cache_if_micro_lt_batch: true
+  gradient_checkpointing: false
+  freeze_epochs: 5
+  lr_backbone: 1.0e-6
+  lr_tau: 1.0e-3
+  # Lower τ lr while backbone is frozen (paper-unspecified; limits τ collapse).
+  lr_tau_freeze: 1.0e-4
+  lr_sigma: 1.0e-3
+  weight_decay: 0.01
+  warmup_ratio: 0.1
+  early_stop_patience: 5
+  # Do not burn patience during freeze-phase τ/σ-only updates.
+  early_stop_only_after_unfreeze: true
+  num_workers: 0
+  fp16: true
+  seeds: [42, 43]
+scoring:
+  k_values: [5, 10, 20, 50]
+  bank_sizes: [1000, 3000, 6000]
+  bank_seeds: [0, 1, 2, 3, 4]
+  threshold_grid: [0.05, 0.95, 0.05]
+  bootstrap_samples: 1000
+  hub_k: 10
+  # Cosine baseline uses sigmoid(cos / tau); CSLS also searches observed score range
+  cosine_use_sigmoid_tau: true
+paper_unspecified_choices:
+  lr_sigma: 1.0e-3
+  lr_tau_freeze: 1.0e-4
+  lr_frozen_phase_params: "during freeze: tau@lr_tau_freeze, sigmas@min(lr_sigma,lr_tau_freeze); after unfreeze: tau@1e-3, backbone@1e-6"
+  early_stopping: "best validation F1, patience 5, counted only after unfreeze; patience reset at unfreeze"
+  tau_init: 0.2
+  tau_clamp: "[0.01, 1.0] on effective tau used in logits"
+  clip_contrastive: "InfoNCE on positive pairs only (never treat EM negatives as CLIP matches)"
+  text_template: "Person. {name}. {desc} (desc omitted if empty); truncated to ~400 chars then CLIP 77 tokens"
+  image_preprocessing: "CLIPProcessor defaults (openai/clip-vit-base-patch32)"
+  augmentation: none
+  mixed_precision: fp16_autocast
+  train_seeds: [42, 43]
+  batching_note: "True batch 128 with fp16 on RTX 3070 8GB (no GradCache needed when micro==batch)"
+output_dir: outputs/stage2
