@@ -4,8 +4,8 @@ Committed copies of experiment summaries (full checkpoints/embeddings stay local
 
 | File | Notes |
 |------|--------|
-| `stage0_summary.md` | Pilot (historical run; hub FP used broken entity-id metric → 0) |
-| `stage1_summary.md` | Pilot (historical run; same caveat) |
-| `stage2_summary.md` / `.json` | **Confirmatory** full WD-H, seeds 42 & 43, paper-aligned CLIP-FT |
+| `stage0_summary.md` | Fair pilot (500/200/200), same CLIP-FT recipe as Stage 2 |
+| `stage1_summary.md` | Fair pilot (3000/1000/1000), same CLIP-FT recipe as Stage 2 |
+| `stage2_summary.md` / `.json` | Confirmatory full WD-H, seeds 42 & 43 |
 
-**Takeaway:** On Stage 2, mean CSLS−cosine ΔF1 ≈ 0 across seeds. Pilot CSLS gains are not confirmatory.
+**Takeaway:** With the aligned CLIP-FT recipe, mean CSLS−cosine ΔF1 is ≈0 (or slightly negative) at all stages. Earlier “CSLS helps” pilot numbers came from under-trained / old-config runs.

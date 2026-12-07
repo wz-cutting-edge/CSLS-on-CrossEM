@@ -13,7 +13,7 @@ On full WD-H with paper-aligned CLIP-FT (true batch 128, two seeds):
 | Cosine F1 | **0.964 ± 0.001** |
 | Mean CSLS − cosine ΔF1 | **≈ −0.001** (no gain; best-run bootstrap CIs include 0) |
 
-CSLS gains seen in **pilot** Stages 0/1 were on smaller subsets / older training configs and should not be pooled with Stage 2. Full tables: [`results/`](results/).
+Fair pilots (Stages 0/1, same CLIP-FT recipe) and confirmatory Stage 2 all show **mean ΔF1 ≈ 0 or slightly negative**. Full tables: [`results/`](results/).
 
 ## Method (short)
 
@@ -86,4 +86,4 @@ results/                      # committed summary snapshots
 
 - Single GPU setup (RTX 3070 8GB); not an exact bit-for-bit Lima & Ribeiro reproduction.
 - Negatives are cyclic within-split (easy); hubness may matter more with hard negatives.
-- Stage 0/1 historical runs used older configs; re-run them with current YAMLs for fair pilots.
+- Pilots use smaller entity subsets; Stage 2 uses paper Table 1 pair counts.

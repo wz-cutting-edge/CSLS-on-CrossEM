@@ -76,8 +76,8 @@ def write_summary(cfg: dict) -> Path:
     if stage < 2:
         lines.extend(
             [
-                "> **Pilot:** Stages 0/1 used earlier training configs / smaller subsets. "
-                "Treat as exploratory; Stage 2 is the confirmatory full WD-H run.",
+                "> **Pilot:** Smaller WD-H subset with the **same CLIP-FT recipe** as Stage~2. "
+                "Stage~2 remains the confirmatory full-data run.",
                 "",
             ]
         )

@@ -44,7 +44,7 @@
 - **image_preprocessing**: CLIPProcessor defaults (openai/clip-vit-base-patch32)
 - **augmentation**: none
 - **mixed_precision**: fp16_autocast
-- **seed**: 42
+- **train_seeds**: [42, 43]
 - **batching_note**: True batch 128 with fp16 on RTX 3070 8GB (no GradCache needed when micro==batch)
 
 ## Pair counts vs paper Table 1

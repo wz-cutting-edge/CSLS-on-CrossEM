@@ -1,4 +1,4 @@
-# Pilot / smoke — small WD-H subset (not comparable to Stage 2 paper-aligned runs)
+# Pilot / smoke — small WD-H subset (same CLIP-FT recipe as Stage 2)
 stage: 0
 seed: 42
 dataset:

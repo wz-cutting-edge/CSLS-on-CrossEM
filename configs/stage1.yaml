@@ -1,4 +1,4 @@
-# Pilot — medium WD-H subset (not comparable to Stage 2 paper-aligned runs)
+# Pilot — medium WD-H subset (same CLIP-FT recipe as Stage 2)
 stage: 1
 seed: 42
 dataset:
