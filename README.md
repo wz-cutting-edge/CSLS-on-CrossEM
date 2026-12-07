@@ -4,20 +4,23 @@ Small-scale study of **training-free CSLS** vs **cosine** scoring on frozen **CL
 
 **Repo:** [wz-cutting-edge/CSLS-on-CrossEM](https://github.com/wz-cutting-edge/CSLS-on-CrossEM) · License: Apache-2.0
 
-## Main finding (Stage 2, confirmatory)
+## Main finding
 
-On full WD-H with paper-aligned CLIP-FT (true batch 128, two seeds):
+With a **shared paper-aligned CLIP-FT recipe** (true batch 128, BCE+CLIP, Kendall weighting, `sigmoid(cos/τ)` cosine baseline), **CSLS does not improve mean F1** over cosine—on fair pilots and on full WD-H:
 
-| Metric | Result |
-|--------|--------|
-| Cosine F1 | **0.964 ± 0.001** |
-| Mean CSLS − cosine ΔF1 | **≈ −0.001** (no gain; best-run bootstrap CIs include 0) |
+| Stage | Role | Cosine F1 | Mean CSLS − cosine ΔF1 |
+|-------|------|-----------|-------------------------|
+| 0 | Fair pilot (500/200/200) | 0.958 | **−0.0047** |
+| 1 | Fair pilot (3000/1000/1000) | 0.966 | **−0.0032** |
+| 2 | Confirmatory (Table 1 scale, seeds 42 & 43) | **0.964 ± 0.001** | **≈ −0.001** |
 
-Fair pilots (Stages 0/1, same CLIP-FT recipe) and confirmatory Stage 2 all show **mean ΔF1 ≈ 0 or slightly negative**. Full tables: [`results/`](results/).
+Stage 2 best-run bootstrap 95% CIs for ΔF1 include 0. Hub-related FPs (NN-to-hub) are common, but F1 stays flat. Summaries and LaTeX tables: [`results/`](results/).
+
+> Early “CSLS helps” numbers from **old Stage 0/1 configs** (under-trained / microbatch accumulation) are obsolete and should not be cited.
 
 ## Method (short)
 
-- **CLIP-FT:** OpenAI ViT-B/32, L2 embeds, `sigmoid(cos / τ)`, BCE + in-batch CLIP (positives only) with Kendall uncertainty weighting, freeze 5 epochs then backbone lr `1e-6`, AdamW, warmup 10%, true batch 128 + fp16.
+- **CLIP-FT:** OpenAI ViT-B/32, L2 embeds, `sigmoid(cos / τ)`, BCE + in-batch CLIP (positives only) with Kendall uncertainty weighting, freeze then backbone lr `1e-6`, AdamW, warmup 10%, true batch 128 + fp16.
 - **CSLS:** `2·cos − r_img − r_txt` with a train-split reference bank; tune `k` and threshold on val.
 - **Primary metric:** mean ΔF1 over bank×seed×k searches (not only the best CSLS config).
 - **Hub FP:** under entity-level splits, test IDs are never in the train bank; hub FPs use nearest-bank-neighbor attraction to top-decile hubs.
@@ -51,14 +54,14 @@ tar -xf data/WikiDiverse.tar -C data/raw/wikidiverse_mimic
 ## Run
 
 ```bash
-python scripts/run_stage.py --stage 0   # pilot smoke
-python scripts/run_stage.py --stage 1   # pilot medium
+python scripts/run_stage.py --stage 0   # fair pilot smoke
+python scripts/run_stage.py --stage 1   # fair pilot medium
 python scripts/run_stage.py --stage 2   # full WD-H (Table 1 pair counts)
 ```
 
 Useful flags: `--skip-data`, `--skip-train`, `--seed 43`.
 
-Outputs land in `outputs/stageN/` (gitignored). Lightweight copies of summaries are under `results/`.
+Outputs land in `outputs/stageN/` (gitignored). Lightweight copies of summaries (and `tables.tex`) are under `results/`.
 
 ## Layout
 
@@ -71,15 +74,15 @@ scripts/cache_embeddings.py
 scripts/evaluate_scoring.py
 scripts/analyze_hubness.py
 src/{data,models,scoring,eval,utils}/
-results/                      # committed summary snapshots
+results/                      # committed summary snapshots + tables.tex
 ```
 
 ## Stages
 
 | Stage | Entities (train/dev/test) | Role |
 |-------|---------------------------|------|
-| 0 | 500 / 200 / 200 | Pilot smoke |
-| 1 | 3000 / 1000 / 1000 | Pilot |
+| 0 | 500 / 200 / 200 | Fair pilot (same recipe as Stage 2) |
+| 1 | 3000 / 1000 / 1000 | Fair pilot (same recipe as Stage 2) |
 | 2 | 9746 / 3248 / 3250 → 32,488 pairs | Confirmatory (paper Table 1) |
 
 ## Limitations
