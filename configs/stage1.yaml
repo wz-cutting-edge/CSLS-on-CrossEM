@@ -17,6 +17,7 @@ model:
   tau_init: 0.2
   tau_min: 0.01
   tau_max: 1.0
+  tau_parametrization: sigmoid
 train:
   epochs: 30
   batch_size: 128
@@ -31,6 +32,7 @@ train:
   lr_tau_freeze: 1.0e-4
   lr_sigma: 1.0e-3
   weight_decay: 0.01
+  max_grad_norm: 1.0
   warmup_ratio: 0.1
   early_stop_patience: 5
   early_stop_only_after_unfreeze: true

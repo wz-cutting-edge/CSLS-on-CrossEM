@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import logging
 import random
 from pathlib import Path
@@ -8,6 +9,12 @@ from typing import Any
 from src.utils.io import ensure_dir, load_json, save_json, write_jsonl
 
 logger = logging.getLogger(__name__)
+
+
+def stable_split_seed_offset(split: str) -> int:
+    """Process-stable offset (unlike Python's salted hash())."""
+    digest = hashlib.md5(split.encode("utf-8")).hexdigest()
+    return int(digest[:8], 16) % 10_000
 
 
 def load_mimic_kb_entities(kb_entity_path: str | Path) -> list[dict[str, Any]]:
@@ -106,7 +113,7 @@ def build_pairs_for_split(
     seed: int,
 ) -> list[dict[str, Any]]:
     """1:1 positives and negatives within a split."""
-    rng = random.Random(seed + hash(split) % 10_000)
+    rng = random.Random(seed + stable_split_seed_offset(split))
     n = len(entities)
     if n < 2:
         raise ValueError(f"Split {split} needs >=2 entities for negatives")

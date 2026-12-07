@@ -25,6 +25,8 @@ model:
   tau_init: 0.2
   tau_min: 0.01
   tau_max: 1.0
+  # Unconstrained logit mapped into [tau_min, tau_max] (avoids clamp dead-zone).
+  tau_parametrization: sigmoid
 train:
   epochs: 40
   # True in-batch size for contrastive loss (not accumulation).
@@ -41,6 +43,7 @@ train:
   lr_tau_freeze: 1.0e-4
   lr_sigma: 1.0e-3
   weight_decay: 0.01
+  max_grad_norm: 1.0
   warmup_ratio: 0.1
   early_stop_patience: 5
   # Do not burn patience during freeze-phase τ/σ-only updates.
@@ -55,7 +58,7 @@ scoring:
   threshold_grid: [0.05, 0.95, 0.05]
   bootstrap_samples: 1000
   hub_k: 10
-  # Cosine baseline uses sigmoid(cos / tau); CSLS also searches observed score range
+  # Cosine and CSLS both use sigmoid(·/tau) + matched adaptive threshold grids.
   cosine_use_sigmoid_tau: true
 paper_unspecified_choices:
   lr_sigma: 1.0e-3
@@ -63,8 +66,13 @@ paper_unspecified_choices:
   lr_frozen_phase_params: "during freeze: tau@lr_tau_freeze, sigmas@min(lr_sigma,lr_tau_freeze); after unfreeze: tau@1e-3, backbone@1e-6"
   early_stopping: "best validation F1, patience 5, counted only after unfreeze; patience reset at unfreeze"
   tau_init: 0.2
-  tau_clamp: "[0.01, 1.0] on effective tau used in logits"
-  clip_contrastive: "InfoNCE on positive pairs only (never treat EM negatives as CLIP matches)"
+  tau_parametrization: "sigmoid map into [0.01, 1.0] (legacy checkpoints: absolute+clamp)"
+  max_grad_norm: 1.0
+  scalar_weight_decay: "0 for tau and Kendall log-sigma; backbone keeps 0.01"
+  lr_schedule_at_unfreeze: "LambdaLR continues from global_step (no warmup restart)"
+  clip_contrastive: "InfoNCE on positive pairs only; Kendall clip terms skipped if <2 positives"
+  csls_selection: "best bank×k by validation F1 only"
+  threshold_protocol: "cosine and CSLS: base grid + adaptive linspace over observed scores; shared sigmoid(·/tau)"
   text_template: "Person. {name}. {desc} (desc omitted if empty); truncated to ~400 chars then CLIP 77 tokens"
   image_preprocessing: "CLIPProcessor defaults (openai/clip-vit-base-patch32)"
   augmentation: none

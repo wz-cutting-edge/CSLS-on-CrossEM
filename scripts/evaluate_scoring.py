@@ -16,10 +16,22 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from src.eval.bootstrap import paired_bootstrap_f1_diff
-from src.eval.metrics import evaluate_at_threshold, threshold_grid, tune_threshold
+from src.eval.metrics import (
+    adaptive_threshold_grid,
+    evaluate_at_threshold,
+    threshold_grid,
+    tune_threshold,
+)
 from src.scoring.cosine import cosine_scores
 from src.scoring.csls import csls_scores
-from src.utils.io import ensure_dir, load_json, load_yaml, merge_seed_results, save_json
+from src.utils.io import (
+    config_fingerprint,
+    ensure_dir,
+    load_json,
+    load_yaml,
+    merge_seed_results,
+    save_json,
+)
 from src.utils.seed import set_seed
 
 logger = logging.getLogger(__name__)
@@ -48,9 +60,25 @@ def map_pair_to_bank_index(
     return np.array([lookup.get(e, -1) for e in pair_entity_ids], dtype=np.int32)
 
 
+def _to_prob(raw: np.ndarray, tau: float) -> np.ndarray:
+    return 1.0 / (1.0 + np.exp(-(raw / max(tau, 1e-6))))
+
+
 def run_eval_for_seed(cfg: dict, seed: int) -> dict:
     emb_dir = Path(cfg["output_dir"]) / "embeddings" / f"seed{seed}"
     out_dir = ensure_dir(Path(cfg["output_dir"]) / "scoring" / f"seed{seed}")
+
+    cache_meta = load_json(emb_dir / "cache_meta.json")
+    expected_fp = config_fingerprint(cfg)
+    cached_fp = cache_meta.get("config_fingerprint")
+    if cached_fp and cached_fp != expected_fp:
+        logger.warning(
+            "Embedding cache fingerprint %s != current config %s (seed=%s). "
+            "Re-cache embeddings if train/model settings changed.",
+            cached_fp,
+            expected_fp,
+            seed,
+        )
 
     text_bank_full = np.load(emb_dir / "bank_text.npy")
     image_bank_full = np.load(emb_dir / "bank_image.npy")
@@ -65,40 +93,40 @@ def run_eval_for_seed(cfg: dict, seed: int) -> dict:
         }
         splits[split]["labels"] = np.asarray(splits[split]["meta"]["label"], dtype=np.int32)
 
-    grid = threshold_grid(*cfg["scoring"]["threshold_grid"])
+    base_grid = threshold_grid(*cfg["scoring"]["threshold_grid"])
     k_values = list(cfg["scoring"]["k_values"])
     bank_sizes = [min(b, text_bank_full.shape[0]) for b in cfg["scoring"]["bank_sizes"]]
     bank_sizes = sorted(set(bank_sizes))
     bank_seeds = list(cfg["scoring"]["bank_seeds"])
 
-    # ---- Cosine: model score sigmoid(cos / tau); tune theta on dev ----
-    cache_meta = load_json(emb_dir / "cache_meta.json")
+    # ---- Cosine: same score space + same adaptive threshold budget as CSLS ----
     tau = float(cache_meta.get("tau", 0.2))
     use_sigmoid = bool(cfg["scoring"].get("cosine_use_sigmoid_tau", True))
 
     t0 = time.perf_counter()
     cos_dev_raw = cosine_scores(splits["dev"]["text"], splits["dev"]["image"])
     cos_time = time.perf_counter() - t0
-    if use_sigmoid:
-        cos_dev = 1.0 / (1.0 + np.exp(-(cos_dev_raw / max(tau, 1e-6))))
-    else:
-        cos_dev = cos_dev_raw
-    theta_cos, cos_dev_metrics = tune_threshold(cos_dev, splits["dev"]["labels"], grid)
+    cos_dev = _to_prob(cos_dev_raw, tau) if use_sigmoid else cos_dev_raw
+    cos_grid = adaptive_threshold_grid(cos_dev, base_grid=base_grid if use_sigmoid else None)
+    theta_cos, cos_dev_metrics = tune_threshold(cos_dev, splits["dev"]["labels"], cos_grid)
 
     t0 = time.perf_counter()
     cos_test_raw = cosine_scores(splits["test"]["text"], splits["test"]["image"])
     cos_test_time = time.perf_counter() - t0
-    if use_sigmoid:
-        cos_test = 1.0 / (1.0 + np.exp(-(cos_test_raw / max(tau, 1e-6))))
-    else:
-        cos_test = cos_test_raw
+    cos_test = _to_prob(cos_test_raw, tau) if use_sigmoid else cos_test_raw
     cos_test_metrics = evaluate_at_threshold(cos_test, splits["test"]["labels"], theta_cos)
     cos_ms_per_1k = 1000.0 * cos_test_time / max(len(cos_test) / 1000.0, 1e-9)
 
+    score_space = "sigmoid(csls/tau)" if use_sigmoid else "raw_csls"
     results = {
         "seed": seed,
         "tau": tau,
         "cosine_score": "sigmoid(cos/tau)" if use_sigmoid else "cosine",
+        "csls_score_space": score_space,
+        "threshold_protocol": "base_grid+adaptive_observed_range",
+        "best_selection": "max_dev_f1",
+        "config_fingerprint": expected_fp,
+        "cache_fingerprint": cached_fp,
         "cosine": {
             "theta": theta_cos,
             "dev": cos_dev_metrics,
@@ -110,12 +138,11 @@ def run_eval_for_seed(cfg: dict, seed: int) -> dict:
         "aggregates": {},
     }
 
-    # Persist cosine scores for hubness / bootstrap (probability-space when enabled)
     np.save(out_dir / "cosine_dev_scores.npy", cos_dev)
     np.save(out_dir / "cosine_test_scores.npy", cos_test)
 
     gain_rows = []
-    best_csls_test_f1 = -1.0
+    best_csls_dev_f1 = -1.0
     best_csls_pack = None
 
     for bank_size in bank_sizes:
@@ -123,7 +150,6 @@ def run_eval_for_seed(cfg: dict, seed: int) -> dict:
             tb, ib, bids, _ = subsample_bank(
                 text_bank_full, image_bank_full, bank_ids_full, bank_size, bank_seed
             )
-            # Tune k + threshold on dev
             best_local = None
             for k in k_values:
                 if k > tb.shape[0]:
@@ -131,38 +157,14 @@ def run_eval_for_seed(cfg: dict, seed: int) -> dict:
                 csls_dev_raw, _ = csls_scores(
                     splits["dev"]["text"], splits["dev"]["image"], tb, ib, k
                 )
-                # Fair threshold search: map CSLS through sigmoid(/tau) when cosine
-                # uses probs, and also grid over the observed raw CSLS range.
-                if use_sigmoid:
-                    csls_dev_prob = 1.0 / (
-                        1.0 + np.exp(-(csls_dev_raw / max(tau, 1e-6)))
-                    )
-                    base_grid = list(grid)
-                    lo_p, hi_p = float(np.min(csls_dev_prob)), float(np.max(csls_dev_prob))
-                    data_grid_p = list(np.linspace(lo_p, hi_p, num=19))
-                    theta_p, metrics_p = tune_threshold(
-                        csls_dev_prob, splits["dev"]["labels"], base_grid + data_grid_p
-                    )
-                    lo, hi = float(np.min(csls_dev_raw)), float(np.max(csls_dev_raw))
-                    data_grid = list(np.linspace(lo, hi, num=19))
-                    theta_r, metrics_r = tune_threshold(
-                        csls_dev_raw, splits["dev"]["labels"], data_grid
-                    )
-                    if metrics_p["f1"] >= metrics_r["f1"]:
-                        csls_dev, theta, metrics = csls_dev_prob, theta_p, metrics_p
-                        score_space = "sigmoid(csls/tau)"
-                    else:
-                        csls_dev, theta, metrics = csls_dev_raw, theta_r, metrics_r
-                        score_space = "raw_csls"
-                else:
-                    base_grid = list(grid)
-                    lo, hi = float(np.min(csls_dev_raw)), float(np.max(csls_dev_raw))
-                    data_grid = list(np.linspace(lo, hi, num=19))
-                    theta, metrics = tune_threshold(
-                        csls_dev_raw, splits["dev"]["labels"], base_grid + data_grid
-                    )
-                    csls_dev = csls_dev_raw
-                    score_space = "raw_csls"
+                # Matched protocol: same transform as cosine; no raw-CSLS side path.
+                csls_dev = _to_prob(csls_dev_raw, tau) if use_sigmoid else csls_dev_raw
+                csls_grid = adaptive_threshold_grid(
+                    csls_dev, base_grid=base_grid if use_sigmoid else None
+                )
+                theta, metrics = tune_threshold(
+                    csls_dev, splits["dev"]["labels"], csls_grid
+                )
                 cand = {
                     "k": k,
                     "theta": theta,
@@ -176,7 +178,6 @@ def run_eval_for_seed(cfg: dict, seed: int) -> dict:
             assert best_local is not None
             k_star = best_local["k"]
             theta_csls = best_local["theta"]
-            score_space = best_local["score_space"]
             csls_test_raw, timing = csls_scores(
                 splits["test"]["text"],
                 splits["test"]["image"],
@@ -184,11 +185,10 @@ def run_eval_for_seed(cfg: dict, seed: int) -> dict:
                 ib,
                 k_star,
             )
-            if score_space == "sigmoid(csls/tau)":
-                csls_test = 1.0 / (1.0 + np.exp(-(csls_test_raw / max(tau, 1e-6))))
-            else:
-                csls_test = csls_test_raw
-            test_metrics = evaluate_at_threshold(csls_test, splits["test"]["labels"], theta_csls)
+            csls_test = _to_prob(csls_test_raw, tau) if use_sigmoid else csls_test_raw
+            test_metrics = evaluate_at_threshold(
+                csls_test, splits["test"]["labels"], theta_csls
+            )
             boot = paired_bootstrap_f1_diff(
                 cos_test,
                 csls_test,
@@ -216,9 +216,22 @@ def run_eval_for_seed(cfg: dict, seed: int) -> dict:
             )
             gain_rows.append(row["f1_gain"])
 
-            # Keep best config's test scores for hubness
-            if test_metrics["f1"] > best_csls_test_f1:
-                best_csls_test_f1 = test_metrics["f1"]
+            # Select pack by validation F1 only (no test leakage).
+            better = best_local["dev"]["f1"] > best_csls_dev_f1
+            tie = (
+                abs(best_local["dev"]["f1"] - best_csls_dev_f1) < 1e-12
+                and best_csls_pack is not None
+                and (
+                    (bank_size, bank_seed, k_star)
+                    < (
+                        best_csls_pack["row"]["bank_size"],
+                        best_csls_pack["row"]["bank_seed"],
+                        best_csls_pack["row"]["k"],
+                    )
+                )
+            )
+            if best_csls_pack is None or better or tie:
+                best_csls_dev_f1 = best_local["dev"]["f1"]
                 best_csls_pack = {
                     "row": {k: v for k, v in row.items() if k != "bank_entity_ids"},
                     "test_scores": csls_test,
@@ -237,6 +250,7 @@ def run_eval_for_seed(cfg: dict, seed: int) -> dict:
         "f1_gain_std": float(gains.std(ddof=1)) if len(gains) > 1 else 0.0,
         "cosine_test_f1": cos_test_metrics["f1"],
         "best_csls": best_csls_pack["row"] if best_csls_pack else None,
+        "best_selection": "max_dev_f1",
     }
 
     if best_csls_pack:
@@ -250,6 +264,8 @@ def run_eval_for_seed(cfg: dict, seed: int) -> dict:
                 "theta_cosine": theta_cos,
                 "theta_csls": best_csls_pack["theta"],
                 "k": best_csls_pack["k"],
+                "selection": "max_dev_f1",
+                "score_space": score_space,
                 "text_bank_index_test": map_pair_to_bank_index(
                     splits["test"]["meta"]["text_entity_id"], best_csls_pack["bank_ids"]
                 ).tolist(),
@@ -262,10 +278,11 @@ def run_eval_for_seed(cfg: dict, seed: int) -> dict:
 
     save_json(results, out_dir / "scoring_results.json")
     logger.info(
-        "Cosine F1=%.4f | CSLS mean gain=%.4f ± %.4f",
+        "Cosine F1=%.4f | CSLS mean gain=%.4f ± %.4f | best@dev F1_test=%.4f",
         cos_test_metrics["f1"],
         results["aggregates"]["f1_gain_mean"],
         results["aggregates"]["f1_gain_std"],
+        (best_csls_pack["row"]["test"]["f1"] if best_csls_pack else float("nan")),
     )
     return results
 

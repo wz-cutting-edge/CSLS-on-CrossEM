@@ -32,6 +32,9 @@ def analyze_seed(cfg: dict, seed: int) -> dict:
     hub_k = int(cfg["scoring"].get("hub_k", 10))
     text_bank = np.load(score_dir / "best_bank_text.npy")
     image_bank = np.load(score_dir / "best_bank_image.npy")
+    best_meta = load_json(score_dir / "best_csls_meta.json")
+    bank_ids = list(best_meta["bank_ids"])
+    bank_lookup = {e: i for i, e in enumerate(bank_ids)}
 
     # Cross-modal hubness using train entity banks:
     # texts querying image bank, images querying text bank
@@ -42,14 +45,22 @@ def analyze_seed(cfg: dict, seed: int) -> dict:
     pos = np.asarray(train_meta["label"]) > 0.5
     q_text = train_text[pos]
     q_image = train_image[pos]
+    q_entity_ids = [
+        eid for eid, keep in zip(train_meta["text_entity_id"], pos) if keep
+    ]
+    # Mask each query's own bank slot so self-matches do not inflate N_k.
+    exclude = np.array([bank_lookup.get(e, -1) for e in q_entity_ids], dtype=np.int64)
 
-    nk_text_to_img = compute_nk_distribution(q_text, image_bank, k=hub_k)
-    nk_img_to_text = compute_nk_distribution(q_image, text_bank, k=hub_k)
+    nk_text_to_img = compute_nk_distribution(
+        q_text, image_bank, k=hub_k, exclude_bank_indices=exclude
+    )
+    nk_img_to_text = compute_nk_distribution(
+        q_image, text_bank, k=hub_k, exclude_bank_indices=exclude
+    )
 
     hub_images = top_decile_hub_ids(nk_text_to_img["n_k"])
     hub_texts = top_decile_hub_ids(nk_img_to_text["n_k"])
 
-    best_meta = load_json(score_dir / "best_csls_meta.json")
     test_meta = load_json(emb_dir / "test_meta.json")
     labels = np.asarray(test_meta["label"], dtype=np.int32)
     cos_scores = np.load(score_dir / "cosine_test_scores.npy")
@@ -73,10 +84,10 @@ def analyze_seed(cfg: dict, seed: int) -> dict:
         image_bank=image_bank,
     )
 
-    # Drop large arrays from JSON
     report = {
         "seed": seed,
         "hub_k": hub_k,
+        "n_k_self_excluded": True,
         "n_k_text_to_image": {
             k: v for k, v in nk_text_to_img.items() if k != "n_k"
         },
@@ -91,6 +102,8 @@ def analyze_seed(cfg: dict, seed: int) -> dict:
             "theta_csls": best_meta["theta_csls"],
             "theta_cosine": best_meta["theta_cosine"],
             "bank_size": len(best_meta["bank_ids"]),
+            "selection": best_meta.get("selection", "unknown"),
+            "score_space": best_meta.get("score_space"),
         },
     }
     np.save(out_dir / "n_k_text_to_image.npy", nk_text_to_img["n_k"])

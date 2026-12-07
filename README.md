@@ -6,26 +6,37 @@ Small-scale study of **training-free CSLS** vs **cosine** scoring on frozen **CL
 
 ## Main finding
 
-With a **shared paper-aligned CLIP-FT recipe** (true batch 128, BCE+CLIP, Kendall weighting, `sigmoid(cos/τ)` cosine baseline), **CSLS does not improve mean F1** over cosine—on fair pilots and on full WD-H:
+With a **shared paper-aligned CLIP-FT recipe** and a **matched scoring protocol** (both methods use `sigmoid(·/τ)`, the same adaptive threshold budget, and best CSLS chosen by **validation F1** only), **CSLS does not improve mean F1** over cosine—on fair pilots and on full WD-H it is slightly worse:
 
 | Stage | Role | Cosine F1 | Mean CSLS − cosine ΔF1 |
 |-------|------|-----------|-------------------------|
 | 0 | Fair pilot (500/200/200) | 0.958 | **−0.0047** |
-| 1 | Fair pilot (3000/1000/1000) | 0.966 | **−0.0032** |
-| 2 | Confirmatory (Table 1 scale, seeds 42 & 43) | **0.964 ± 0.001** | **≈ −0.001** |
+| 1 | Fair pilot (3000/1000/1000) | 0.966 | **−0.0127** |
+| 2 | Confirmatory (Table 1 scale, seeds 42 & 43) | **0.964 ± 0.001** | **≈ −0.014** |
 
-Stage 2 best-run bootstrap 95% CIs for ΔF1 include 0. Hub-related FPs (NN-to-hub) are common, but F1 stays flat. Summaries and LaTeX tables: [`results/`](results/).
+Stage 2 val-selected CSLS runs have paired bootstrap 95% CIs for ΔF1 that lie below 0. Some hub-related FPs (NN-to-hub) drop under CSLS, but F1 does not rise. Summaries and LaTeX tables: [`results/`](results/).
 
-> Early “CSLS helps” numbers from **old Stage 0/1 configs** (under-trained / microbatch accumulation) are obsolete and should not be cited.
+Reported numbers use existing CLIP-FT checkpoints with **re-run scoring/hubness** after the audit fixes below. Training-loop fixes (scheduler continuity, sigmoid-bounded τ, scalar WD=0, grad clip) apply to **future** retrainings.
+
+> Early “CSLS helps” numbers from **old Stage 0/1 configs** or from an asymmetric raw-CSLS threshold path are obsolete and should not be cited.
 
 ## Method (short)
 
 - **CLIP-FT:** OpenAI ViT-B/32, L2 embeds, `sigmoid(cos / τ)`, BCE + in-batch CLIP (positives only) with Kendall uncertainty weighting, freeze then backbone lr `1e-6`, AdamW, warmup 10%, true batch 128 + fp16.
-- **CSLS:** `2·cos − r_img − r_txt` with a train-split reference bank; tune `k` and threshold on val.
+- **CSLS:** `2·cos − r_img − r_txt` with a train-split reference bank; tune `k` and threshold on val; score space matched to cosine via `sigmoid(CSLS/τ)`.
 - **Primary metric:** mean ΔF1 over bank×seed×k searches (not only the best CSLS config).
-- **Hub FP:** under entity-level splits, test IDs are never in the train bank; hub FPs use nearest-bank-neighbor attraction to top-decile hubs.
+- **Hub FP:** nearest-bank-neighbor attraction to top-decile hubs; `N_k` excludes each query’s own bank slot.
 
-Paper-unspecified choices (τ init/clamp, freeze-phase τ lr, early-stop after unfreeze, text template, etc.) are recorded in `configs/stage2.yaml` and Stage 2 summaries.
+### Audit fixes (code)
+
+- Best CSLS pack selected by **dev F1** (no test leakage).
+- Cosine and CSLS share threshold search budget; no raw-CSLS side path when cosine uses probabilities.
+- LR schedule continues across unfreeze (no warmup restart).
+- τ mapped into `[τ_min, τ_max]` via sigmoid (legacy checkpoints keep absolute+clamp).
+- Weight decay 0 on τ / Kendall σ; grad clip 1.0; Kendall clip terms skipped if `<2` positives.
+- Stable MD5 split offset for pair negatives; config fingerprint on embedding caches.
+
+Paper-unspecified choices are recorded in `configs/stage2.yaml` and Stage 2 summaries.
 
 ## Setup
 
@@ -90,3 +101,4 @@ results/                      # committed summary snapshots + tables.tex
 - Single GPU setup (RTX 3070 8GB); not an exact bit-for-bit Lima & Ribeiro reproduction.
 - Negatives are cyclic within-split (easy); hubness may matter more with hard negatives.
 - Pilots use smaller entity subsets; Stage 2 uses paper Table 1 pair counts.
+- Current Stage 2 embeddings come from pre-audit training checkpoints; training-loop fixes await a full retrain.

@@ -10,16 +10,35 @@ def compute_nk_distribution(
     query_embs: np.ndarray,
     bank_embs: np.ndarray,
     k: int = 10,
+    exclude_bank_indices: np.ndarray | None = None,
 ) -> dict[str, Any]:
     """
     k-occurrence (N_k): how often each bank item appears in the k-NN
     of query embeddings (cross-modal).
+
+    exclude_bank_indices: optional length-n_query array; for each query, that
+    bank index is masked (e.g. the query entity's own bank slot) so self-matches
+    do not inflate hub counts.
     """
     q = query_embs.astype(np.float32)
     b = bank_embs.astype(np.float32)
-    # Cosine via dot product (assume L2-normalized)
     sims = q @ b.T  # [n_q, n_bank]
+    if exclude_bank_indices is not None:
+        excl = np.asarray(exclude_bank_indices, dtype=np.int64)
+        for i, j in enumerate(excl):
+            if 0 <= int(j) < b.shape[0]:
+                sims[i, int(j)] = -np.inf
     k_eff = min(k, b.shape[0])
+    if k_eff <= 0:
+        n_k = np.zeros(b.shape[0], dtype=np.float64)
+        return {
+            "n_k": n_k,
+            "mean": 0.0,
+            "std": 0.0,
+            "max": 0.0,
+            "skewness": 0.0,
+            "k": 0,
+        }
     nn_idx = np.argpartition(-sims, kth=k_eff - 1, axis=1)[:, :k_eff]
     n_k = np.bincount(nn_idx.ravel(), minlength=b.shape[0]).astype(np.float64)
     return {
@@ -98,7 +117,6 @@ def hub_false_positive_stats(
                 involves[i] = True
         return involves
 
-    # Precompute NN hubs in embedding space when banks are provided
     nn_img_for_text: np.ndarray | None = None
     nn_txt_for_image: np.ndarray | None = None
     if (
@@ -122,10 +140,8 @@ def hub_false_positive_stats(
     cos_fp = _fp_mask(scores_cosine, theta_cosine)
     csls_fp = _fp_mask(scores_csls, theta_csls)
 
-    # Primary metric: embedding NN attraction to hubs
     cos_hub = _involves_hub_nn(cos_fp)
     csls_hub = _involves_hub_nn(csls_fp)
-    # Legacy / diagnostic: entity-id overlap with bank (usually 0 under EM splits)
     cos_hub_eid = _involves_hub_entity_id(cos_fp)
     csls_hub_eid = _involves_hub_entity_id(csls_fp)
 

@@ -17,21 +17,22 @@ class UncertaintyWeightedLoss(nn.Module):
         self,
         loss_bce: torch.Tensor,
         loss_clip: torch.Tensor,
+        clip_active: bool = True,
     ) -> tuple[torch.Tensor, dict[str, float]]:
         # L = 1/(2σ²) L_i + log σ
         precision_bce = torch.exp(-2.0 * self.log_sigma_bce)
-        precision_clip = torch.exp(-2.0 * self.log_sigma_clip)
-        total = (
-            0.5 * precision_bce * loss_bce
-            + self.log_sigma_bce
-            + 0.5 * precision_clip * loss_clip
-            + self.log_sigma_clip
-        )
+        total = 0.5 * precision_bce * loss_bce + self.log_sigma_bce
+        # When CLIP InfoNCE is skipped (<2 positives), omit the clip Kendall
+        # terms so log_sigma_clip cannot collapse toward -inf.
+        if clip_active:
+            precision_clip = torch.exp(-2.0 * self.log_sigma_clip)
+            total = total + 0.5 * precision_clip * loss_clip + self.log_sigma_clip
         stats = {
             "loss_bce": float(loss_bce.detach().cpu()),
             "loss_clip": float(loss_clip.detach().cpu()),
             "log_sigma_bce": float(self.log_sigma_bce.detach().cpu()),
             "log_sigma_clip": float(self.log_sigma_clip.detach().cpu()),
+            "clip_active": bool(clip_active),
         }
         return total, stats
 

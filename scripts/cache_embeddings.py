@@ -25,7 +25,7 @@ if str(ROOT) not in sys.path:
 from src.data.dataset import EMPairDataset, collate_pairs
 from src.models.clip_ft import CLIPFT, CLIPFTConfig
 from src.utils.device import get_device
-from src.utils.io import ensure_dir, load_json, load_yaml, read_jsonl, save_json
+from src.utils.io import config_fingerprint, ensure_dir, load_yaml, save_json
 from src.utils.seed import set_seed
 
 logger = logging.getLogger(__name__)
@@ -107,6 +107,15 @@ def main() -> None:
 
     out_dir = ensure_dir(Path(cfg["output_dir"]) / "embeddings" / f"seed{seed}")
     mcfg = cfg["model"]
+    state = torch.load(ckpt_path, map_location="cpu", weights_only=False)
+    # Prefer checkpoint train config for τ parametrization so old absolute-τ
+    # checkpoints keep hard-clamp semantics at load time.
+    ckpt_model_cfg = (state.get("config") or {}).get("model") or {}
+    tau_param = (
+        (state.get("batching") or {}).get("tau_parametrization")
+        or ckpt_model_cfg.get("tau_parametrization")
+        or "absolute"
+    )
     model = CLIPFT(
         CLIPFTConfig(
             model_name=mcfg["name"],
@@ -114,10 +123,11 @@ def main() -> None:
             tau_init=float(mcfg.get("tau_init", 0.2)),
             tau_min=float(mcfg.get("tau_min", 0.01)),
             tau_max=float(mcfg.get("tau_max", 1.0)),
+            tau_parametrization=str(tau_param),
         )
     )
-    state = torch.load(ckpt_path, map_location="cpu", weights_only=False)
     model.load_state_dict(state["model_state"])
+    model.load_tau_from_checkpoint(state)
     model.to(device)
     model.eval()
 
@@ -160,7 +170,11 @@ def main() -> None:
             "checkpoint": str(ckpt_path),
             "seed": seed,
             "bank": banks,
-            "tau": float(state.get("best_val", {}).get("tau", model.tau.item())),
+            "tau": float(
+                state.get("best_val", {}).get("tau", float(model.effective_tau().detach().cpu()))
+            ),
+            "tau_parametrization": model.tau_parametrization,
+            "config_fingerprint": config_fingerprint(cfg),
         },
         out_dir / "cache_meta.json",
     )

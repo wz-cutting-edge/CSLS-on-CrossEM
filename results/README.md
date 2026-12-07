@@ -4,8 +4,11 @@ Committed copies of experiment summaries (full checkpoints/embeddings stay local
 
 | File | Notes |
 |------|--------|
-| `stage0_summary.md` | Fair pilot (500/200/200), same CLIP-FT recipe as Stage 2 |
-| `stage1_summary.md` | Fair pilot (3000/1000/1000), same CLIP-FT recipe as Stage 2 |
+| `stage0_summary.md` | Fair pilot (500/200/200), matched scoring protocol |
+| `stage1_summary.md` | Fair pilot (3000/1000/1000), matched scoring protocol |
 | `stage2_summary.md` / `.json` | Confirmatory full WD-H, seeds 42 & 43 |
+| `tables.tex` | LaTeX tables synced to the fair scoring re-run |
 
-**Takeaway:** With the aligned CLIP-FT recipe, mean CSLS−cosine ΔF1 is ≈0 (or slightly negative) at all stages. Earlier “CSLS helps” pilot numbers came from under-trained / old-config runs.
+**Takeaway:** Under the matched protocol (shared `sigmoid(·/τ)` + adaptive grids; best CSLS by val F1), mean CSLS−cosine ΔF1 is negative at all stages (Stage 2 ≈ −0.014). Earlier near-zero / positive CSLS gains came from an asymmetric raw-CSLS threshold path or under-trained pilots.
+
+Scoring/hubness were re-run after the code audit; CLIP-FT weights are the existing Stage checkpoints (training-loop audit fixes apply on the next retrain).

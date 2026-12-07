@@ -49,6 +49,37 @@ def threshold_grid(start: float, stop: float, step: float) -> list[float]:
     return [float(v) for v in vals]
 
 
+def adaptive_threshold_grid(
+    scores: np.ndarray,
+    base_grid: Iterable[float] | None = None,
+    n_data: int = 19,
+) -> list[float]:
+    """
+    Fixed base grid plus linspace over the observed score range.
+    Used for both cosine and CSLS so threshold search budget stays matched.
+    """
+    scores = np.asarray(scores, dtype=np.float64)
+    grid: list[float] = []
+    if base_grid is not None:
+        grid.extend(float(x) for x in base_grid)
+    if scores.size:
+        lo = float(np.min(scores))
+        hi = float(np.max(scores))
+        if hi > lo:
+            grid.extend(float(x) for x in np.linspace(lo, hi, num=n_data))
+        else:
+            grid.append(lo)
+    # Deduplicate while preserving order
+    seen: set[float] = set()
+    out: list[float] = []
+    for t in grid:
+        key = round(t, 12)
+        if key not in seen:
+            seen.add(key)
+            out.append(float(t))
+    return out
+
+
 def tune_threshold(
     scores: np.ndarray,
     labels: np.ndarray,
@@ -57,9 +88,12 @@ def tune_threshold(
     """Pick threshold maximizing F1 on validation scores."""
     if grid is None:
         grid = threshold_grid(0.05, 0.95, 0.05)
-    best_theta = 0.5
+    grid_list = list(grid)
+    if not grid_list:
+        grid_list = [0.5]
+    best_theta = float(grid_list[0])
     best_metrics = evaluate_at_threshold(scores, labels, best_theta)
-    for theta in grid:
+    for theta in grid_list[1:]:
         metrics = evaluate_at_threshold(scores, labels, theta)
         if metrics["f1"] > best_metrics["f1"]:
             best_theta = float(theta)

@@ -85,7 +85,8 @@ def write_summary(cfg: dict) -> Path:
         lines.extend(
             [
                 "> **Confirmatory:** Full WD-H (Table 1 counts). Primary CSLS metric is "
-                "**mean F1 gain** over bank×k searches; “best CSLS” is secondary.",
+                "**mean F1 gain** over bank×k searches; “best CSLS” is chosen by "
+                "**validation F1** only.",
                 "",
             ]
         )
@@ -135,10 +136,10 @@ def write_summary(cfg: dict) -> Path:
                 f"ms/1k={cos.get('ms_per_1k')}",
                 f"- **Mean CSLS−cosine ΔF1** over bank runs: {mean_gain:.4f} "
                 f"(std {float(agg.get('f1_gain_std') or 0):.4f}, n={agg.get('n_runs')})",
-                f"- Best CSLS (secondary): P={test.get('precision')} R={test.get('recall')} "
+                f"- Best CSLS (val-selected): P={test.get('precision')} R={test.get('recall')} "
                 f"F1={test.get('f1')} k={best.get('k')} theta={best.get('theta')} "
                 f"bank={best.get('bank_size')} score_space={best.get('score_space')} "
-                f"ms/1k={best.get('ms_per_1k')}",
+                f"dev_f1={best.get('dev_f1')} ms/1k={best.get('ms_per_1k')}",
                 f"- Best-run ΔF1: {best.get('f1_gain')} "
                 f"bootstrap CI=[{boot.get('ci_low')}, {boot.get('ci_high')}]",
                 f"- Hub FP (NN-to-hub): cosine={hub.get('cosine_hub_fp')} "

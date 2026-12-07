@@ -1,10 +1,23 @@
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 from typing import Any, Iterable
 
 import yaml
+
+
+def config_fingerprint(cfg: dict[str, Any], keys: Iterable[str] | None = None) -> str:
+    """
+    Stable hash of the training/scoring-relevant config slice.
+    Used to detect stale embedding caches after YAML changes.
+    """
+    if keys is None:
+        keys = ("stage", "seed", "dataset", "model", "train", "scoring")
+    payload = {k: cfg.get(k) for k in keys if k in cfg}
+    blob = json.dumps(payload, sort_keys=True, default=str)
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:16]
 
 
 def ensure_dir(path: str | Path) -> Path:

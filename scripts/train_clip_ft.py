@@ -45,6 +45,7 @@ def _model_cfg_from_dict(cfg: dict) -> CLIPFTConfig:
         tau_init=float(m.get("tau_init", 0.2)),
         tau_min=float(m.get("tau_min", 0.01)),
         tau_max=float(m.get("tau_max", 1.0)),
+        tau_parametrization=str(m.get("tau_parametrization", "sigmoid")),
     )
 
 
@@ -82,19 +83,26 @@ def _choose_micro_batch(cfg: dict, device: str) -> tuple[int, int, bool]:
             model = CLIPFT(_model_cfg_from_dict(cfg)).to(device)
             model.enable_gradient_checkpointing(use_gc)
             model.freeze_backbone(False)
+            wd = float(train_cfg["weight_decay"])
             opt = torch.optim.AdamW(
                 [
-                    {"params": [model.tau], "lr": float(train_cfg["lr_tau"])},
+                    {
+                        "params": [model.tau],
+                        "lr": float(train_cfg["lr_tau"]),
+                        "weight_decay": 0.0,
+                    },
                     {
                         "params": list(model.uncertainty.parameters()),
                         "lr": float(train_cfg.get("lr_sigma", train_cfg["lr_tau"])),
+                        "weight_decay": 0.0,
                     },
                     {
                         "params": [p for p in model.clip.parameters() if p.requires_grad],
                         "lr": float(train_cfg["lr_backbone"]),
+                        "weight_decay": wd,
                     },
                 ],
-                weight_decay=float(train_cfg["weight_decay"]),
+                weight_decay=wd,
             )
             scaler = GradScaler("cuda", enabled=True)
             input_ids = torch.randint(0, 1000, (batch, 77), device=device)
@@ -230,6 +238,7 @@ def train_one_seed(cfg: dict, seed: int, output_dir: Path) -> dict:
     loader_batch = effective if use_grad_cache else micro
     accum = 1 if use_grad_cache or micro >= effective else max(1, effective // micro)
 
+    # Drop incomplete last batch so contrastive steps keep enough positives.
     train_loader = DataLoader(
         train_ds,
         batch_size=loader_batch,
@@ -237,7 +246,7 @@ def train_one_seed(cfg: dict, seed: int, output_dir: Path) -> dict:
         num_workers=int(train_cfg.get("num_workers", 0)),
         collate_fn=collate_pairs,
         pin_memory=device == "cuda",
-        drop_last=False,
+        drop_last=True,
     )
     eval_batch = min(micro, 32) if micro >= 32 else micro
     dev_loader = DataLoader(
@@ -264,22 +273,42 @@ def train_one_seed(cfg: dict, seed: int, output_dir: Path) -> dict:
         train_cfg.get("early_stop_only_after_unfreeze", True)
     )
 
+    max_grad_norm = float(train_cfg.get("max_grad_norm", 1.0))
+
     def build_optimizer(unfrozen: bool) -> torch.optim.Optimizer:
         tau_lr = lr_tau if unfrozen else lr_tau_freeze
         # During freeze, keep sigma lr modest too (only head-free params train).
         sigma_lr = lr_sigma if unfrozen else min(lr_sigma, lr_tau_freeze)
+        wd = float(train_cfg["weight_decay"])
         param_groups = [
-            {"params": [model.tau], "lr": tau_lr},
-            {"params": list(model.uncertainty.parameters()), "lr": sigma_lr},
+            {"params": [model.tau], "lr": tau_lr, "weight_decay": 0.0},
+            {
+                "params": list(model.uncertainty.parameters()),
+                "lr": sigma_lr,
+                "weight_decay": 0.0,
+            },
         ]
         if unfrozen:
             param_groups.append(
                 {
                     "params": [p for p in model.clip.parameters() if p.requires_grad],
                     "lr": float(train_cfg["lr_backbone"]),
+                    "weight_decay": wd,
                 }
             )
-        return torch.optim.AdamW(param_groups, weight_decay=float(train_cfg["weight_decay"]))
+        return torch.optim.AdamW(param_groups, weight_decay=wd)
+
+    def build_scheduler(opt: torch.optim.Optimizer, last_epoch: int = -1):
+        return torch.optim.lr_scheduler.LambdaLR(opt, lr_lambda, last_epoch=last_epoch)
+
+    def optimizer_step() -> None:
+        if max_grad_norm > 0:
+            scaler.unscale_(optimizer)
+            torch.nn.utils.clip_grad_norm_(model.parameters(), max_grad_norm)
+        scaler.step(optimizer)
+        scaler.update()
+        optimizer.zero_grad(set_to_none=True)
+        scheduler.step()
 
     optimizer = build_optimizer(unfrozen=False)
     scaler = GradScaler("cuda", enabled=fp16) if device == "cuda" else GradScaler(enabled=False)
@@ -293,7 +322,7 @@ def train_one_seed(cfg: dict, seed: int, output_dir: Path) -> dict:
             return float(step + 1) / max(1, warmup_steps)
         return 1.0
 
-    scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, lr_lambda)
+    scheduler = build_scheduler(optimizer, last_epoch=-1)
 
     best_f1 = -1.0
     best_path = output_dir / "best_model.pt"
@@ -318,20 +347,26 @@ def train_one_seed(cfg: dict, seed: int, output_dir: Path) -> dict:
         "tau_init": tau_init,
         "tau_min": tau_min,
         "tau_max": tau_max,
+        "tau_parametrization": ft_cfg.tau_parametrization,
+        "max_grad_norm": max_grad_norm,
         "early_stop_only_after_unfreeze": early_stop_only_after_unfreeze,
         "clip_contrastive": "positives_only",
+        "scalar_weight_decay": 0.0,
     }
     logger.info("Batching: %s", batching_meta)
 
     for epoch in range(int(train_cfg["epochs"])):
         if epoch == freeze_epochs:
             logger.info(
-                "Unfreezing CLIP backbone at epoch %d (reset early-stop patience)",
+                "Unfreezing CLIP backbone at epoch %d (reset early-stop patience; "
+                "continue LR schedule at global_step=%d)",
                 epoch,
+                global_step,
             )
             model.freeze_backbone(False)
             optimizer = build_optimizer(unfrozen=True)
-            scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, lr_lambda)
+            # Continue warmup/schedule instead of restarting LambdaLR from step 0.
+            scheduler = build_scheduler(optimizer, last_epoch=max(global_step - 1, -1))
             # Allow backbone FT a full patience window even if freeze-phase
             # val F1 dipped while only τ/σ were trainable.
             bad_epochs = 0
@@ -344,10 +379,7 @@ def train_one_seed(cfg: dict, seed: int, output_dir: Path) -> dict:
             if use_grad_cache:
                 loss_val = train_step_grad_cache(model, batch, micro, device, fp16, scaler)
                 running += loss_val
-                scaler.step(optimizer)
-                scaler.update()
-                optimizer.zero_grad(set_to_none=True)
-                scheduler.step()
+                optimizer_step()
                 global_step += 1
             else:
                 input_ids = batch["input_ids"].to(device)
@@ -360,10 +392,7 @@ def train_one_seed(cfg: dict, seed: int, output_dir: Path) -> dict:
                 scaler.scale(loss).backward()
                 running += float(out["loss"].detach().cpu())
                 if (step + 1) % accum == 0 or (step + 1) == len(train_loader):
-                    scaler.step(optimizer)
-                    scaler.update()
-                    optimizer.zero_grad(set_to_none=True)
-                    scheduler.step()
+                    optimizer_step()
                     global_step += 1
             pbar.set_postfix(loss=running / (step + 1), tau=float(model.effective_tau().detach().cpu()))
 
@@ -460,10 +489,15 @@ def main() -> None:
         model.freeze_backbone(True)
         opt = torch.optim.AdamW(
             [
-                {"params": [model.tau], "lr": float(train_cfg["lr_tau"])},
+                {
+                    "params": [model.tau],
+                    "lr": float(train_cfg["lr_tau"]),
+                    "weight_decay": 0.0,
+                },
                 {
                     "params": list(model.uncertainty.parameters()),
                     "lr": float(train_cfg.get("lr_sigma", train_cfg["lr_tau"])),
+                    "weight_decay": 0.0,
                 },
             ],
             weight_decay=float(train_cfg["weight_decay"]),

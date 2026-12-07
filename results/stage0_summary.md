@@ -4,7 +4,7 @@
 
 | Seed | Cosine F1 | Mean ΔF1 (CSLS−cos) | ΔF1 std | Best CSLS F1 | Hub FP cos | Hub FP CSLS |
 |------|-----------|---------------------|---------|--------------|------------|-------------|
-| 42 | 0.9582 | -0.0047 | 0.0000 | 0.9535 | 8 | 6 |
+| 42 | 0.9582 | -0.0047 | 0.0000 | 0.9535 | 7 | 6 |
 
 ## Across seeds (primary)
 
@@ -15,11 +15,11 @@
 ## Per-seed detail
 
 ### Seed 42
-- Cosine: P=0.9420289855072463 R=0.975 F1=0.9582309582309583 theta=0.7000000000000001 ms/1k=0.5442499968921766
+- Cosine: P=0.9420289855072463 R=0.975 F1=0.9582309582309583 theta=0.7000000000000001 ms/1k=0.5870001041330397
 - **Mean CSLS−cosine ΔF1** over bank runs: -0.0047 (std 0.0000, n=5)
-- Best CSLS (secondary): P=0.9330143540669856 R=0.975 F1=0.9535452322738386 k=5 theta=0.2632180792150191 bank=500 score_space=sigmoid(csls/tau) ms/1k=74.49725002516061
+- Best CSLS (val-selected): P=0.9330143540669856 R=0.975 F1=0.9535452322738386 k=5 theta=0.2632180792150191 bank=500 score_space=sigmoid(csls/tau) dev_f1=0.955 ms/1k=12.90650005103089
 - Best-run ΔF1: -0.004685725957119691 bootstrap CI=[-0.018087113720024216, 0.008237613680691543]
-- Hub FP (NN-to-hub): cosine=8 CSLS=6 share cos=0.6666666666666666 csls=0.42857142857142855
+- Hub FP (NN-to-hub): cosine=7 CSLS=6 share cos=0.5833333333333334 csls=0.42857142857142855
 - Bank entity-id map coverage (expect ~0 under entity splits): {'text_mapped_frac': 0.0, 'image_mapped_frac': 0.0, 'either_mapped_frac': 0.0}
 
 ## Paper-unspecified choices
